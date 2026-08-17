@@ -1,17 +1,47 @@
 # AmbientMonitor
 
-## 普段の使い方
+AmbientMonitor is a native macOS utility that mixes microphone audio into wired headphones with a low-latency Core Audio path. It helps people remain aware of nearby sounds while wearing isolating earphones.
 
-1. `~/Applications/AmbientMonitor.app` を起動します。
-2. 出力がイヤホンまたはUSB DACになっていることを確認します。
-3. 「外音 OFF」を押して「外音 ON」にします。
-4. 外音量を小さい値から調整します。
+macOSのマイク音声を低遅延で有線イヤホンへ加算し、密閉型イヤホン使用中も周囲の音を聞きやすくするオープンソースアプリです。
 
-起動直後は必ずOFFです。選択した出力機器が外れた場合も自動的にOFFになり、Mac本体スピーカーへは切り替えません。初回だけmacOSのマイク許可で「許可」を押してください。
+![AmbientMonitor icon](AmbientMonitor/Brand/AmbientMonitorIcon-1024.png)
 
-## 開発者向け
+## Use / 使い方
 
-Apple標準Frameworkのみを使用し、入力AUHAL → ロックフリーSPSCリングバッファ → 出力AUHALという経路で動作します。コールバック内ではメモリ確保、ログ、ファイルアクセス、UI更新、blocking lockを行いません。入力はmono Float32、出力時にstereo化し、AUHALがデバイス固有形式とサンプルレートを変換します。別デバイス間の微小なクロック差は、リングバッファ充填量に応じて単一サンプルを補間・間引きして吸収します。
+1. Connect wired headphones or a USB audio device.
+2. Launch AmbientMonitor and allow microphone access.
+3. Confirm that the output is the intended headphones, not built-in speakers.
+4. Select an input and press **外音 OFF** to turn monitoring on.
+5. Increase the ambient level gradually from a low setting.
+
+起動直後は必ずOFFです。選択した出力が切断された場合は自動停止し、内蔵スピーカーへフェイルオーバーしません。
+
+## Safety
+
+- Start at a low ambient level and raise it gradually.
+- Built-in speaker monitoring is blocked to reduce feedback risk.
+- Output samples are limited to ±0.8.
+- Monitoring stops when the selected input or output disappears.
+- This is not hearing protection, a hearing aid, or a safety-certified assistive device.
+
+## Privacy
+
+AmbientMonitor does not record, save, analyze, or transmit audio. It contains no network client, analytics, advertising SDK, or third-party dependency. See [PRIVACY.md](PRIVACY.md).
+
+## Requirements
+
+- macOS 14 or later
+- Apple silicon or Intel Mac
+- Wired headphones or a USB audio output recommended
+- A current compatible Xcode for building from source
+
+## Technical overview
+
+The audio path is input AUHAL → lock-free SPSC ring buffer → output AUHAL. Audio callbacks do not allocate memory, log, access files, update UI, or take blocking locks. When input and output sample rates differ, a real-time-safe linear resampler handles the conversion. External microphone input gain is temporarily adjusted when needed and restored when monitoring stops.
+
+The app queries each device's supported buffer range and tries 14, 16, 32, 64, then 128 frames. On the original test Mac, the built-in microphone and analog headphone output ran at 44.1 kHz and 14 frames with an estimated latency of 7.35 ms and zero xruns during a three-minute test. An external 48 kHz microphone to 44.1 kHz output ran at 16 frames with an estimated latency of 8.70 ms and zero xruns. These are estimates derived from Core Audio properties, not acoustic loopback measurements. Results vary by hardware.
+
+## Build from source
 
 ```sh
 ./scripts/bootstrap.sh
@@ -20,8 +50,18 @@ Apple標準Frameworkのみを使用し、入力AUHAL → ロックフリーSPSC�
 ./scripts/run.sh
 ```
 
-推定レイテンシーはCore Audioが報告するdevice latency、safety offset、buffer frames、sample rateから算出した値で、音響的な実測値ではありません。
+Local builds are ad-hoc signed. Public binary releases should be signed with a Developer ID Application certificate and notarized:
 
-このMacの内蔵マイクと3.5 mmヘッドフォンは同一clock domainで、最小14 framesをサポートしています。アプリは14、16、32、64、128 framesの順に実機設定を試し、利用可能な最小値を選択します。検証時は14 frames、44.1 kHz、推定7.35 msで3分間xrun 0でした。
+```sh
+AM_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build-distribution.sh
+./scripts/package-dmg.sh
+AM_NOTARY_PROFILE="notary-profile" ./scripts/notarize.sh dist/AmbientMonitor-1.0.0.dmg
+```
 
-3.5 mm端子の「外部マイク」は48 kHz、ヘッドフォン出力は44.1 kHzのため、リアルタイムセーフな線形サンプルレート変換を行います。監視中だけ外部マイクのCore Audio入力音量を必要に応じて60%へ補正し、停止時には元の値へ戻します。入力が小さい場合は、外音量を少しずつ0〜+18 dBへ上げてください。出力は過大音防止のため±0.8に制限されます。
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT License. Copyright © 2026 Takashi Yamamoto.

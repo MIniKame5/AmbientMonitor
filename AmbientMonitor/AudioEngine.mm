@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include <vector>
 
-static NSString *AMErrorDomain = @"jp.yamamoto.AmbientMonitor.Audio";
+static NSString *AMErrorDomain = @"io.github.aispace-yamamoto.AmbientMonitor.Audio";
 
 static AudioObjectPropertyAddress Address(AudioObjectPropertySelector selector,
                                           AudioObjectPropertyScope scope,

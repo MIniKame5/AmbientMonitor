@@ -1,0 +1,18 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  release-build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build universal app
+        run: |
+          xcodebuild -project AmbientMonitor.xcodeproj -scheme AmbientMonitor \
+            -configuration Release -derivedDataPath DerivedData \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+      - name: Verify architectures
+        run: lipo -verify_arch arm64 x86_64 DerivedData/Build/Products/Release/AmbientMonitor.app/Contents/MacOS/AmbientMonitor
