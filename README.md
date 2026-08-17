@@ -1,4 +1,23 @@
 # AmbientMonitor
 
-macOSの内蔵マイクから有線イヤホンへ、周囲の音を低遅延で伝えるための個人用アプリです。
+## 普段の使い方
 
+1. `~/Applications/AmbientMonitor.app` を起動します。
+2. 出力がイヤホンまたはUSB DACになっていることを確認します。
+3. 「外音 OFF」を押して「外音 ON」にします。
+4. 外音量を小さい値から調整します。
+
+起動直後は必ずOFFです。選択した出力機器が外れた場合も自動的にOFFになり、Mac本体スピーカーへは切り替えません。初回だけmacOSのマイク許可で「許可」を押してください。
+
+## 開発者向け
+
+Apple標準Frameworkのみを使用し、入力AUHAL → ロックフリーSPSCリングバッファ → 出力AUHALという経路で動作します。コールバック内ではメモリ確保、ログ、ファイルアクセス、UI更新、blocking lockを行いません。入力はmono Float32、出力時にstereo化し、AUHALがデバイス固有形式とサンプルレートを変換します。別デバイス間の微小なクロック差は、リングバッファ充填量に応じて単一サンプルを補間・間引きして吸収します。
+
+```sh
+./scripts/bootstrap.sh
+./scripts/build.sh
+./scripts/install.sh
+./scripts/run.sh
+```
+
+推定レイテンシーはCore Audioが報告するdevice latency、safety offset、buffer frames、sample rateから算出した値で、音響的な実測値ではありません。
