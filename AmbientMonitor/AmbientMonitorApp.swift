@@ -38,7 +38,8 @@ struct AmbientMonitorApp: App {
                     engine.stop()
                 }
                 try engine.start(withInputUID: input, outputUID: output, gainDB: -48)
-                Thread.sleep(forTimeInterval: 30)
+                let continuousTestSeconds = CommandLine.arguments.contains("--long-self-test") ? 180.0 : 30.0
+                Thread.sleep(forTimeInterval: continuousTestSeconds)
                 totalXRuns += engine.xrunCount
                 let latency = String(format: "%.2f", engine.estimatedLatencyMilliseconds)
                 let result = "SELF_TEST_OK sampleRate=\(Int(engine.sampleRate)) bufferFrames=\(engine.bufferFrames) estimatedLatencyMS=\(latency) xruns=\(totalXRuns) input=\(engine.activeInputName) output=\(engine.activeOutputName)\n"

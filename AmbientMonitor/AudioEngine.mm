@@ -67,9 +67,24 @@ static AudioDeviceID DeviceForUID(NSString *uid) {
 static NSDictionary *DeviceDictionary(AudioDeviceID device, bool input) {
     NSString *name = ReadString(device, kAudioObjectPropertyName);
     NSString *uid = ReadString(device, kAudioDevicePropertyDeviceUID);
+    const AudioObjectPropertyScope scope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput;
     UInt32 transport = 0;
+    UInt32 clockDomain = 0, bufferFrames = 0, latency = 0, safetyOffset = 0;
+    Float64 sampleRate = 0;
+    AudioValueRange bufferRange{};
     ReadProperty(device, Address(kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal), transport);
-    return @{ @"id": @(device), @"uid": uid, @"name": name, @"channels": @(ChannelCount(device, input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput)), @"transport": @(transport) };
+    ReadProperty(device, Address(kAudioDevicePropertyClockDomain, kAudioObjectPropertyScopeGlobal), clockDomain);
+    ReadProperty(device, Address(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal), sampleRate);
+    ReadProperty(device, Address(kAudioDevicePropertyBufferFrameSize, scope), bufferFrames);
+    ReadProperty(device, Address(kAudioDevicePropertyBufferFrameSizeRange, scope), bufferRange);
+    ReadProperty(device, Address(kAudioDevicePropertyLatency, scope), latency);
+    ReadProperty(device, Address(kAudioDevicePropertySafetyOffset, scope), safetyOffset);
+    return @{ @"id": @(device), @"uid": uid, @"name": name,
+              @"channels": @(ChannelCount(device, scope)), @"transport": @(transport),
+              @"clockDomain": @(clockDomain), @"sampleRate": @(sampleRate),
+              @"bufferFrames": @(bufferFrames), @"bufferMin": @(bufferRange.mMinimum),
+              @"bufferMax": @(bufferRange.mMaximum), @"latencyFrames": @(latency),
+              @"safetyOffsetFrames": @(safetyOffset) };
 }
 
 static AudioStreamBasicDescription FloatFormat(double rate, UInt32 channels) {
@@ -320,7 +335,7 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
     ReadProperty(_inputDevice, Address(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeInput), _originalInputFrames);
     ReadProperty(_outputDevice, Address(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeOutput), _originalOutputFrames);
     UInt32 chosen = 128;
-    for (UInt32 candidate : {32u, 64u, 128u}) {
+    for (UInt32 candidate : {14u, 16u, 32u, 64u, 128u}) {
         BOOL inputOK = [self setFrames:candidate device:_inputDevice scope:kAudioObjectPropertyScopeInput];
         BOOL outputOK = [self setFrames:candidate device:_outputDevice scope:kAudioObjectPropertyScopeOutput];
         UInt32 actualIn = 0, actualOut = 0;
@@ -354,7 +369,7 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
         [self stop]; return NO;
     }
     UInt32 maxFrames = std::max<UInt32>(chosen * 8, 4096);
-    _inputScratch.assign(maxFrames + 1, 0); _outputScratch.assign(maxFrames + 1, 0); _ring.prepare(maxFrames * 4, chosen);
+    _inputScratch.assign(maxFrames + 1, 0); _outputScratch.assign(maxFrames + 1, 0); _ring.prepare(maxFrames * 4, 0);
     _xruns.store(0); _level.store(0); _rate.store(rate); _frames.store(chosen);
     _targetGain.store(std::pow(10.0f, gainDB / 20.0f)); _currentGain.store(0);
     UInt32 inputLatency = 0, outputLatency = 0, inputSafety = 0, outputSafety = 0;
@@ -362,7 +377,7 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
     ReadProperty(_outputDevice, Address(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput), outputLatency);
     ReadProperty(_inputDevice, Address(kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeInput), inputSafety);
     ReadProperty(_outputDevice, Address(kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput), outputSafety);
-    _latencyMS.store(1000.0 * (inputLatency + outputLatency + inputSafety + outputSafety + 3.0 * chosen) / rate);
+    _latencyMS.store(1000.0 * (inputLatency + outputLatency + inputSafety + outputSafety + 2.0 * chosen) / rate);
     self.activeInputName = ReadString(_inputDevice, kAudioObjectPropertyName);
     self.activeOutputName = ReadString(_outputDevice, kAudioObjectPropertyName);
     _runningAtomic.store(true, std::memory_order_release);

@@ -21,3 +21,5 @@ Apple標準Frameworkのみを使用し、入力AUHAL → ロックフリーSPSC�
 ```
 
 推定レイテンシーはCore Audioが報告するdevice latency、safety offset、buffer frames、sample rateから算出した値で、音響的な実測値ではありません。
+
+このMacの内蔵マイクと3.5 mmヘッドフォンは同一clock domainで、最小14 framesをサポートしています。アプリは14、16、32、64、128 framesの順に実機設定を試し、利用可能な最小値を選択します。検証時は14 frames、44.1 kHz、推定7.35 msで3分間xrun 0でした。
