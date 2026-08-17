@@ -164,6 +164,8 @@ private:
     AudioDeviceID _outputDevice;
     UInt32 _originalInputFrames;
     UInt32 _originalOutputFrames;
+    Float32 _originalInputVolume;
+    bool _inputVolumeChanged;
     std::vector<float> _inputScratch;
     std::vector<float> _outputScratch;
     MonoRingBuffer _ring;
@@ -282,6 +284,7 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
     if ((self = [super init])) {
         _inputUnit = nullptr; _outputUnit = nullptr;
         _inputDevice = kAudioObjectUnknown; _outputDevice = kAudioObjectUnknown;
+        _originalInputVolume = -1.0f; _inputVolumeChanged = false;
         _runningAtomic.store(false); _targetGain.store(0); _currentGain.store(0);
         _xruns.store(0); _level.store(0); _rate.store(0); _inputRate = 0; _resamplePhase = 0; _frames.store(0); _latencyMS.store(0);
         _activeInputName = @"—"; _activeOutputName = @"—";
@@ -377,6 +380,20 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
     if (inputRate <= 0) inputRate = rate;
     ReadProperty(_inputDevice, Address(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeInput), _originalInputFrames);
     ReadProperty(_outputDevice, Address(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeOutput), _originalOutputFrames);
+    _originalInputVolume = -1.0f;
+    _inputVolumeChanged = false;
+    if ([inputUID isEqualToString:@"BuiltInHeadphoneInputDevice"]) {
+        auto volumeAddress = Address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeInput);
+        Boolean settable = false;
+        if (ReadProperty(_inputDevice, volumeAddress, _originalInputVolume) &&
+            AudioObjectIsPropertySettable(_inputDevice, &volumeAddress, &settable) == noErr && settable &&
+            _originalInputVolume < 0.6f) {
+            Float32 boostedVolume = 0.6f;
+            if (AudioObjectSetPropertyData(_inputDevice, &volumeAddress, 0, nullptr, sizeof(boostedVolume), &boostedVolume) == noErr) {
+                _inputVolumeChanged = true;
+            }
+        }
+    }
     UInt32 chosen = 128;
     for (UInt32 candidate : {14u, 16u, 32u, 64u, 128u}) {
         BOOL inputOK = [self setFrames:candidate device:_inputDevice scope:kAudioObjectPropertyScopeInput];
@@ -441,6 +458,11 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
     if (_outputUnit) { AudioOutputUnitStop(_outputUnit); AudioUnitUninitialize(_outputUnit); AudioComponentInstanceDispose(_outputUnit); _outputUnit = nullptr; }
     if (_inputDevice != kAudioObjectUnknown && _originalInputFrames) [self setFrames:_originalInputFrames device:_inputDevice scope:kAudioObjectPropertyScopeInput];
     if (_outputDevice != kAudioObjectUnknown && _originalOutputFrames) [self setFrames:_originalOutputFrames device:_outputDevice scope:kAudioObjectPropertyScopeOutput];
+    if (_inputDevice != kAudioObjectUnknown && _inputVolumeChanged && _originalInputVolume >= 0.0f) {
+        auto volumeAddress = Address(kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyScopeInput);
+        AudioObjectSetPropertyData(_inputDevice, &volumeAddress, 0, nullptr, sizeof(_originalInputVolume), &_originalInputVolume);
+    }
+    _inputVolumeChanged = false;
     _inputDevice = kAudioObjectUnknown; _outputDevice = kAudioObjectUnknown;
     _level.store(0); self.activeInputName = @"—"; self.activeOutputName = @"—";
 }
