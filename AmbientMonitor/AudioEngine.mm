@@ -69,8 +69,9 @@ static NSDictionary *DeviceDictionary(AudioDeviceID device, bool input) {
     NSString *uid = ReadString(device, kAudioDevicePropertyDeviceUID);
     const AudioObjectPropertyScope scope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput;
     UInt32 transport = 0;
-    UInt32 clockDomain = 0, bufferFrames = 0, latency = 0, safetyOffset = 0;
+    UInt32 clockDomain = 0, bufferFrames = 0, latency = 0, safetyOffset = 0, muted = 0;
     Float64 sampleRate = 0;
+    Float32 volumeScalar = -1.0f;
     AudioValueRange bufferRange{};
     ReadProperty(device, Address(kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal), transport);
     ReadProperty(device, Address(kAudioDevicePropertyClockDomain, kAudioObjectPropertyScopeGlobal), clockDomain);
@@ -79,12 +80,15 @@ static NSDictionary *DeviceDictionary(AudioDeviceID device, bool input) {
     ReadProperty(device, Address(kAudioDevicePropertyBufferFrameSizeRange, scope), bufferRange);
     ReadProperty(device, Address(kAudioDevicePropertyLatency, scope), latency);
     ReadProperty(device, Address(kAudioDevicePropertySafetyOffset, scope), safetyOffset);
+    ReadProperty(device, Address(kAudioDevicePropertyVolumeScalar, scope), volumeScalar);
+    ReadProperty(device, Address(kAudioDevicePropertyMute, scope), muted);
     return @{ @"id": @(device), @"uid": uid, @"name": name,
               @"channels": @(ChannelCount(device, scope)), @"transport": @(transport),
               @"clockDomain": @(clockDomain), @"sampleRate": @(sampleRate),
               @"bufferFrames": @(bufferFrames), @"bufferMin": @(bufferRange.mMinimum),
               @"bufferMax": @(bufferRange.mMaximum), @"latencyFrames": @(latency),
-              @"safetyOffsetFrames": @(safetyOffset) };
+              @"safetyOffsetFrames": @(safetyOffset), @"volumeScalar": @(volumeScalar),
+              @"muted": @(muted) };
 }
 
 static AudioStreamBasicDescription FloatFormat(double rate, UInt32 channels) {
@@ -137,6 +141,14 @@ public:
         const uint64_t w = write_.load(std::memory_order_acquire);
         return static_cast<size_t>(w - r);
     }
+    float peek(size_t offset) const {
+        const uint64_t r = read_.load(std::memory_order_acquire);
+        return data_[(r + offset) & mask_];
+    }
+    void consume(size_t count) {
+        const uint64_t r = read_.load(std::memory_order_relaxed);
+        read_.store(r + count, std::memory_order_release);
+    }
 private:
     std::vector<float> data_;
     size_t mask_ = 0;
@@ -161,6 +173,8 @@ private:
     std::atomic<uint64_t> _xruns;
     std::atomic<float> _level;
     std::atomic<double> _rate;
+    double _inputRate;
+    double _resamplePhase;
     std::atomic<UInt32> _frames;
     std::atomic<double> _latencyMS;
 }
@@ -196,20 +210,46 @@ static OSStatus OutputCallback(void *context, AudioUnitRenderActionFlags *flags,
         for (UInt32 b = 0; b < data->mNumberBuffers; ++b) if (data->mBuffers[b].mData) memset(data->mBuffers[b].mData, 0, data->mBuffers[b].mDataByteSize);
         return noErr;
     }
+    const double nominalRatio = engine->_inputRate / engine->_rate.load(std::memory_order_relaxed);
     const size_t buffered = engine->_ring.available();
-    size_t requested = frames;
-    if (buffered > frames * 5 / 2) requested = frames + 1;
-    else if (buffered > 0 && buffered < frames * 3 / 2 && frames > 1) requested = frames - 1;
-    size_t copied = engine->_ring.read(engine->_outputScratch.data(), requested);
-    if (copied < requested) {
-        std::fill(engine->_outputScratch.begin() + copied, engine->_outputScratch.begin() + frames, 0.0f);
-        engine->_xruns.fetch_add(1, std::memory_order_relaxed);
-    } else if (requested == frames + 1) {
-        const UInt32 midpoint = frames / 2;
-        for (UInt32 i = midpoint; i < frames; ++i) engine->_outputScratch[i] = engine->_outputScratch[i + 1];
-    } else if (requested == frames - 1) {
-        const UInt32 midpoint = frames / 2;
-        for (UInt32 i = frames; i-- > midpoint;) engine->_outputScratch[i] = engine->_outputScratch[i > midpoint ? i - 1 : midpoint];
+    if (std::fabs(nominalRatio - 1.0) > 0.000001) {
+        const double sourcePerBlock = frames * nominalRatio;
+        double ratio = nominalRatio;
+        if (buffered > sourcePerBlock * 2.5) ratio *= 1.0002;
+        else if (buffered < sourcePerBlock * 1.5) ratio *= 0.9998;
+        const double lastPosition = engine->_resamplePhase + (frames - 1) * ratio;
+        const size_t needed = static_cast<size_t>(std::floor(lastPosition)) + 2;
+        if (buffered < needed) {
+            std::fill(engine->_outputScratch.begin(), engine->_outputScratch.begin() + frames, 0.0f);
+            engine->_xruns.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            for (UInt32 i = 0; i < frames; ++i) {
+                const double position = engine->_resamplePhase + i * ratio;
+                const size_t index = static_cast<size_t>(std::floor(position));
+                const float fraction = static_cast<float>(position - index);
+                const float first = engine->_ring.peek(index);
+                engine->_outputScratch[i] = first + (engine->_ring.peek(index + 1) - first) * fraction;
+            }
+            const double nextPosition = engine->_resamplePhase + frames * ratio;
+            const size_t consumed = static_cast<size_t>(std::floor(nextPosition));
+            engine->_resamplePhase = nextPosition - consumed;
+            engine->_ring.consume(consumed);
+        }
+    } else {
+        size_t requested = frames;
+        if (buffered > frames * 5 / 2) requested = frames + 1;
+        else if (buffered > 0 && buffered < frames * 3 / 2 && frames > 1) requested = frames - 1;
+        size_t copied = engine->_ring.read(engine->_outputScratch.data(), requested);
+        if (copied < requested) {
+            std::fill(engine->_outputScratch.begin() + copied, engine->_outputScratch.begin() + frames, 0.0f);
+            engine->_xruns.fetch_add(1, std::memory_order_relaxed);
+        } else if (requested == frames + 1) {
+            const UInt32 midpoint = frames / 2;
+            for (UInt32 i = midpoint; i < frames; ++i) engine->_outputScratch[i] = engine->_outputScratch[i + 1];
+        } else if (requested == frames - 1) {
+            const UInt32 midpoint = frames / 2;
+            for (UInt32 i = frames; i-- > midpoint;) engine->_outputScratch[i] = engine->_outputScratch[i > midpoint ? i - 1 : midpoint];
+        }
     }
     float gain = engine->_currentGain.load(std::memory_order_relaxed);
     const float target = engine->_targetGain.load(std::memory_order_relaxed);
@@ -217,9 +257,9 @@ static OSStatus OutputCallback(void *context, AudioUnitRenderActionFlags *flags,
     if (data->mNumberBuffers == 1 && data->mBuffers[0].mData) {
         float *out = static_cast<float *>(data->mBuffers[0].mData);
         UInt32 channels = std::max<UInt32>(data->mBuffers[0].mNumberChannels, 1);
-        for (UInt32 i = 0; i < frames; ++i) { gain += step; float sample = engine->_outputScratch[i] * gain; for (UInt32 c = 0; c < channels; ++c) out[i * channels + c] = sample; }
+        for (UInt32 i = 0; i < frames; ++i) { gain += step; float sample = std::clamp(engine->_outputScratch[i] * gain, -0.8f, 0.8f); for (UInt32 c = 0; c < channels; ++c) out[i * channels + c] = sample; }
     } else {
-        for (UInt32 i = 0; i < frames; ++i) { gain += step; float sample = engine->_outputScratch[i] * gain; for (UInt32 b = 0; b < data->mNumberBuffers; ++b) if (data->mBuffers[b].mData) static_cast<float *>(data->mBuffers[b].mData)[i] = sample; }
+        for (UInt32 i = 0; i < frames; ++i) { gain += step; float sample = std::clamp(engine->_outputScratch[i] * gain, -0.8f, 0.8f); for (UInt32 b = 0; b < data->mNumberBuffers; ++b) if (data->mBuffers[b].mData) static_cast<float *>(data->mBuffers[b].mData)[i] = sample; }
     }
     engine->_currentGain.store(gain, std::memory_order_relaxed);
     return noErr;
@@ -243,7 +283,7 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
         _inputUnit = nullptr; _outputUnit = nullptr;
         _inputDevice = kAudioObjectUnknown; _outputDevice = kAudioObjectUnknown;
         _runningAtomic.store(false); _targetGain.store(0); _currentGain.store(0);
-        _xruns.store(0); _level.store(0); _rate.store(0); _frames.store(0); _latencyMS.store(0);
+        _xruns.store(0); _level.store(0); _rate.store(0); _inputRate = 0; _resamplePhase = 0; _frames.store(0); _latencyMS.store(0);
         _activeInputName = @"—"; _activeOutputName = @"—";
         auto address = Address(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
         AudioObjectAddPropertyListener(kAudioObjectSystemObject, &address, DevicesChanged, (__bridge void *)self);
@@ -330,8 +370,11 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
         return NO;
     }
     Float64 rate = 0;
+    Float64 inputRate = 0;
     ReadProperty(_outputDevice, Address(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal), rate);
+    ReadProperty(_inputDevice, Address(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal), inputRate);
     if (rate <= 0) rate = 48000;
+    if (inputRate <= 0) inputRate = rate;
     ReadProperty(_inputDevice, Address(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeInput), _originalInputFrames);
     ReadProperty(_outputDevice, Address(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeOutput), _originalOutputFrames);
     UInt32 chosen = 128;
@@ -357,7 +400,7 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
     status |= AudioUnitSetProperty(_outputUnit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &zero, sizeof(zero));
     status |= AudioUnitSetProperty(_outputUnit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &one, sizeof(one));
     status |= AudioUnitSetProperty(_outputUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &_outputDevice, sizeof(_outputDevice));
-    AudioStreamBasicDescription mono = FloatFormat(rate, 1), stereo = FloatFormat(rate, 2);
+    AudioStreamBasicDescription mono = FloatFormat(inputRate, 1), stereo = FloatFormat(rate, 2);
     status |= AudioUnitSetProperty(_inputUnit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &mono, sizeof(mono));
     status |= AudioUnitSetProperty(_outputUnit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &stereo, sizeof(stereo));
     AURenderCallbackStruct inputCallback{ InputCallback, (__bridge void *)self };
@@ -369,15 +412,16 @@ static OSStatus DevicesChanged(AudioObjectID object, UInt32 count, const AudioOb
         [self stop]; return NO;
     }
     UInt32 maxFrames = std::max<UInt32>(chosen * 8, 4096);
-    _inputScratch.assign(maxFrames + 1, 0); _outputScratch.assign(maxFrames + 1, 0); _ring.prepare(maxFrames * 4, 0);
-    _xruns.store(0); _level.store(0); _rate.store(rate); _frames.store(chosen);
+    const size_t rateConversionCushion = std::fabs(inputRate - rate) > 0.5 ? static_cast<size_t>(std::ceil(chosen * inputRate / rate)) : 0;
+    _inputScratch.assign(maxFrames + 1, 0); _outputScratch.assign(maxFrames + 1, 0); _ring.prepare(maxFrames * 4, rateConversionCushion);
+    _xruns.store(0); _level.store(0); _rate.store(rate); _inputRate = inputRate; _resamplePhase = 0; _frames.store(chosen);
     _targetGain.store(std::pow(10.0f, gainDB / 20.0f)); _currentGain.store(0);
     UInt32 inputLatency = 0, outputLatency = 0, inputSafety = 0, outputSafety = 0;
     ReadProperty(_inputDevice, Address(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput), inputLatency);
     ReadProperty(_outputDevice, Address(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput), outputLatency);
     ReadProperty(_inputDevice, Address(kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeInput), inputSafety);
     ReadProperty(_outputDevice, Address(kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput), outputSafety);
-    _latencyMS.store(1000.0 * (inputLatency + outputLatency + inputSafety + outputSafety + 2.0 * chosen) / rate);
+    _latencyMS.store(1000.0 * ((inputLatency + inputSafety + chosen + rateConversionCushion) / inputRate + (outputLatency + outputSafety + chosen) / rate));
     self.activeInputName = ReadString(_inputDevice, kAudioObjectPropertyName);
     self.activeOutputName = ReadString(_outputDevice, kAudioObjectPropertyName);
     _runningAtomic.store(true, std::memory_order_release);

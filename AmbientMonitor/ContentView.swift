@@ -20,8 +20,8 @@ struct ContentView: View {
             .tint(model.isOn ? .green : .gray)
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack { Text("外音量"); Spacer(); Text(String(format: "%.0f dB", model.gainDB)).monospacedDigit() }
-                Slider(value: $model.gainDB, in: -48 ... -6, step: 1).onChange(of: model.gainDB) { _, _ in model.gainChanged() }
+                HStack { Text("外音量"); Spacer(); Text(String(format: "%+.0f dB", model.gainDB)).monospacedDigit() }
+                Slider(value: $model.gainDB, in: -48 ... 12, step: 1).onChange(of: model.gainDB) { _, _ in model.gainChanged() }
             }
 
             devicePicker("入力", selection: $model.selectedInput, devices: model.inputs)

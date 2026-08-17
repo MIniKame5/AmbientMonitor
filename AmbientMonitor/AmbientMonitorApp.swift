@@ -19,7 +19,10 @@ struct AmbientMonitorApp: App {
         }
         if CommandLine.arguments.contains("--self-test") {
             let engine = AMAudioEngine()
-            guard let input = engine.builtInMicrophoneUID(), let output = engine.defaultOutputUID(), !engine.isSpeakerOutputUID(output) else {
+            let requestedInput = CommandLine.arguments
+                .first(where: { $0.hasPrefix("--input-uid=") })?
+                .replacingOccurrences(of: "--input-uid=", with: "")
+            guard let input = requestedInput ?? engine.builtInMicrophoneUID(), let output = engine.defaultOutputUID(), !engine.isSpeakerOutputUID(output) else {
                 FileHandle.standardError.write(Data("SELF_TEST_BLOCKED: 安全な入力・イヤホン出力が見つかりません。\n".utf8)); exit(2)
             }
             if let speaker = engine.outputDevices().compactMap({ $0["uid"] as? String }).first(where: engine.isSpeakerOutputUID) {
@@ -39,10 +42,15 @@ struct AmbientMonitorApp: App {
                 }
                 try engine.start(withInputUID: input, outputUID: output, gainDB: -48)
                 let continuousTestSeconds = CommandLine.arguments.contains("--long-self-test") ? 180.0 : 30.0
-                Thread.sleep(forTimeInterval: continuousTestSeconds)
+                let end = Date().addingTimeInterval(continuousTestSeconds)
+                var peak: Float = 0
+                while Date() < end {
+                    peak = max(peak, engine.inputLevel)
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
                 totalXRuns += engine.xrunCount
                 let latency = String(format: "%.2f", engine.estimatedLatencyMilliseconds)
-                let result = "SELF_TEST_OK sampleRate=\(Int(engine.sampleRate)) bufferFrames=\(engine.bufferFrames) estimatedLatencyMS=\(latency) xruns=\(totalXRuns) input=\(engine.activeInputName) output=\(engine.activeOutputName)\n"
+                let result = "SELF_TEST_OK sampleRate=\(Int(engine.sampleRate)) bufferFrames=\(engine.bufferFrames) estimatedLatencyMS=\(latency) xruns=\(totalXRuns) inputPeak=\(String(format: "%.5f", peak)) input=\(engine.activeInputName) output=\(engine.activeOutputName)\n"
                 engine.stop()
                 FileHandle.standardOutput.write(Data(result.utf8)); exit(totalXRuns == 0 ? 0 : 3)
             } catch {
