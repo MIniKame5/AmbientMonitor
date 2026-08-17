@@ -15,4 +15,4 @@ jobs:
             -configuration Release -derivedDataPath DerivedData \
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
       - name: Verify architectures
-        run: lipo -verify_arch arm64 x86_64 DerivedData/Build/Products/Release/AmbientMonitor.app/Contents/MacOS/AmbientMonitor
+        run: lipo DerivedData/Build/Products/Release/AmbientMonitor.app/Contents/MacOS/AmbientMonitor -verify_arch arm64 x86_64

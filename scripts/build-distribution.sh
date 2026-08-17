@@ -23,5 +23,5 @@ if codesign -d --entitlements :- "$app" 2>&1 | grep -q 'com.apple.security.get-t
   echo "Distribution build unexpectedly contains get-task-allow." >&2
   exit 1
 fi
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/AmbientMonitor"
+lipo "$app/Contents/MacOS/AmbientMonitor" -verify_arch arm64 x86_64
 echo "$app"
