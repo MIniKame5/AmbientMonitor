@@ -3,6 +3,10 @@ name: build
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   release-build:
@@ -13,6 +17,19 @@ jobs:
         run: |
           xcodebuild -project AmbientMonitor.xcodeproj -scheme AmbientMonitor \
             -configuration Release -derivedDataPath DerivedData \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=YES build
       - name: Verify architectures
         run: lipo DerivedData/Build/Products/Release/AmbientMonitor.app/Contents/MacOS/AmbientMonitor -verify_arch arm64 x86_64
+      - name: Package app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            DerivedData/Build/Products/Release/AmbientMonitor.app \
+            AmbientMonitor-macos-universal.zip
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AmbientMonitor-macos-universal
+          path: AmbientMonitor-macos-universal.zip
+          if-no-files-found: error
+          retention-days: 30
